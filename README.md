@@ -47,7 +47,7 @@ python3 cli.py battery
 
 Output:
 ```
-🖱 Redragon M602KS
+Redragon M602KS
 [████████████████░░░░░░░░░░░░░░] 62%
 Status: OK
 ```
