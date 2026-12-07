@@ -4,7 +4,9 @@ Lighting command handler for Redragon M602KS Linux Control CLI.
 This module handles lighting mode and colour control.
 """
 
-from main import initialize, set_mode, VENDOR_ID, PRODUCT_ID
+from hid_functions import apply_mode_settings, initialize, set_colour, set_mode, VENDOR_ID, PRODUCT_ID
+
+from hid_functions.lighting import setting_available
 
 # Lighting modes with names and descriptions
 LIGHTING_MODES = {
@@ -189,35 +191,32 @@ def display_mode_options(mode: int):
     print("Available actions:")
 
     examples = []
-    if "set" in caps["actions"] and len(caps["actions"]) == 1:
-        print("  set                 Turn this mode on (no extra settings)")
-        examples.append(f"python3 cli.py lighting {mode} set")
-    if caps["speed"] == "standard":
-        print("  speed <value>       slow | medium | fast")
-        examples.append(f"python3 cli.py lighting {mode} speed medium")
-    if caps["speed"] == "trail":
-        print("  speed <value>       slow | medium | fast")
-        examples.append(f"python3 cli.py lighting {mode} speed fast")
+    print("  set                 Select this mode with its saved settings")
+    examples.append(f"python3 cli.py lighting {mode} set")
+    if caps["speed"]:
+        speed = 2 if caps["speed"] == "trail" else 66
+        if setting_available(mode, ("speed", speed)):
+            print("  speed <value>       slow | medium | fast")
+            examples.append(f"python3 cli.py lighting {mode} speed medium")
+        else:
+            print("  speed               Unavailable pending offset verification")
     if caps["brightness"]:
-        print("  brightness <level>  highest | high | medium | low")
-        examples.append(f"python3 cli.py lighting {mode} brightness high")
-    if caps["color_slots"] == 1:
+        if setting_available(mode, ("brightness", 63)):
+            print("  brightness <level>  highest | high | medium | low")
+            examples.append(f"python3 cli.py lighting {mode} brightness high")
+        else:
+            print("  brightness          Unavailable pending offset verification")
+
+    slots = [slot for slot in range(1, caps["color_slots"] + 1)
+             if setting_available(mode, ("colour", slot, NAMED_COLOURS["red"]))]
+    if slots and caps["color_slots"] == 1:
         print("  colour <name|R G B> Set the lighting colour")
         examples.append(f"python3 cli.py lighting {mode} colour red")
-        examples.append(f"python3 cli.py lighting {mode} brightness high colour white")
-    elif caps["color_slots"] > 1:
-        slots = caps["color_slots"]
-        extra = ""
-        if mode == 6:
-            extra = " (1 = front of the mouse; slot 5 is copied to the following 3 bytes)"
-        elif mode == 3:
-            extra = " (1 = first colour in the cycle)"
-        print(f"  colour <1-{slots}> <name|R G B> Set one colour slot{extra}")
-        examples.append(f"python3 cli.py lighting {mode} colour 1 red")
-        if caps["speed"]:
-            examples.append(f"python3 cli.py lighting {mode} speed slow colour 1 blue colour 2 green")
-        else:
-            examples.append(f"python3 cli.py lighting {mode} colour 1 red colour 2 blue")
+    elif slots:
+        print("  colour <slot> <name|R G B>  Available slots: " + ", ".join(map(str, slots)))
+        examples.append(f"python3 cli.py lighting {mode} colour {slots[0]} red")
+    elif caps["color_slots"]:
+        print("  colour              Unavailable pending offset verification")
 
     print()
     print("Command structure:")
@@ -227,7 +226,7 @@ def display_mode_options(mode: int):
     for example in examples:
         print(f"  {example}")
 
-    if caps["color_slots"]:
+    if slots:
         print()
         display_common_colours()
 
@@ -240,8 +239,8 @@ def set_lighting_mode(mode: int):
     Args:
         mode: Lighting mode number (0-9)
     """
-    device = initialize(VENDOR_ID, PRODUCT_ID)
-    set_mode(device, mode)
+    with initialize(VENDOR_ID, PRODUCT_ID) as device:
+        set_mode(device, mode)
     mode_name = LIGHTING_MODES[mode][0]
     print(f"✓ Lighting mode set to: {mode_name}")
 
@@ -337,10 +336,7 @@ def parse_actions(mode: int, tokens):
 
 
 def apply_mode_actions(mode: int, tokens) -> int:
-    from main import apply_mode_settings
-
     parsed = parse_actions(mode, tokens)
-    device = initialize(VENDOR_ID, PRODUCT_ID)
     settings = []
     messages = []
     for item in parsed:
@@ -385,8 +381,8 @@ def apply_mode_actions(mode: int, tokens) -> int:
             named = get_color_name(r, g, b)
             suffix = f" ({named})" if named else ""
             messages.append(f"✓ Colour{slot} set to: R={r} G={g} B={b}{suffix}{extra}")
-    print("settings", settings)
-    apply_mode_settings(device, mode, settings)
+    with initialize(VENDOR_ID, PRODUCT_ID) as device:
+        apply_mode_settings(device, mode, settings)
     print(f"✓ Lighting mode set to: {LIGHTING_MODES[mode][0]}")
     for message in messages:
         print(message)
@@ -425,10 +421,8 @@ def set_lighting_color(r: int, g: int, b: int):
             "Run 'python3 cli.py lighting 2' for usage and examples."
         )
 
-    from main import set_colour
-
-    device = initialize(VENDOR_ID, PRODUCT_ID)
-    set_colour(device, (r, g, b))
+    with initialize(VENDOR_ID, PRODUCT_ID) as device:
+        set_colour(device, (r, g, b))
 
     color_name = get_color_name(r, g, b)
     if color_name:

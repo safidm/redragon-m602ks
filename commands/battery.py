@@ -4,7 +4,7 @@ Battery command handler for Redragon M602KS Linux Control CLI.
 This module handles battery status queries and display formatting.
 """
 
-from main import get_battery, VENDOR_ID, PRODUCT_ID
+from hid_functions import get_battery, VENDOR_ID, PRODUCT_ID
 
 
 def handle_battery(args):

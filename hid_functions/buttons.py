@@ -8,27 +8,13 @@ Supports remapping 7 buttons to 14 different actions including:
 - RGB toggle
 """
 
-import sys
-sys.path.insert(0, '/usr/lib/python3.14/site-packages')
-
-import fcntl
-import os
-import json
-
-from .device import _build_device
-from .constants import HIDIOCSFEATURE_520
+from .device import BUTTON_COMMAND, _get_current_state, _initialize_device, _write_report, initialize
 
 
-# Configuration persistence
-CONFIG_DIR = os.path.expanduser('~/.config/redragon-control')
-BUTTON_CONFIG_FILE = os.path.join(CONFIG_DIR, 'button_config.json')
-
-# Factory default button configuration
-FACTORY_DEFAULT_PAYLOAD = bytearray(bytes.fromhex(
-    '082200500000000011010000110200001104000011080000111000004101000041020000'
-    '500400005001000050010000500100005001000050010000500100005001000050010000'
-    '500100005001000050010000500100005001000050010000a500'
-) + b'\x00' * (520 - 98))
+# Framing bytes in the original M602KS button write packet.
+BUTTON_WRITE_FLAG = 0x50
+BUTTON_TRAILER_OFFSET = 96
+BUTTON_TRAILER = 0xa5
 
 # Button name to payload offset mapping
 BUTTON_OFFSETS = {
@@ -60,30 +46,16 @@ ACTIONS = {
 }
 
 
-def _load_button_state() -> bytearray:
-    """
-    Loads button config from disk. Falls back to factory default if no saved state exists.
-    
-    Returns:
-        bytearray: Button configuration payload
-    """
-    if os.path.exists(BUTTON_CONFIG_FILE):
-        with open(BUTTON_CONFIG_FILE, 'r') as f:
-            data = json.load(f)
-        return bytearray(data['payload'])
-    return FACTORY_DEFAULT_PAYLOAD.copy()
-
-
-def _save_button_state(payload: bytearray) -> None:
-    """
-    Saves current button config to disk.
-    
-    Args:
-        payload: Button configuration payload to save
-    """
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-    with open(BUTTON_CONFIG_FILE, 'w') as f:
-        json.dump({'payload': list(payload)}, f)
+def get_button_assignments(vendor_id: int, product_id: int) -> dict[str, str]:
+    """Decode the current receiver report, retaining unfamiliar action codes."""
+    with initialize(vendor_id, product_id, BUTTON_COMMAND) as device:
+        report = _get_current_state(device, BUTTON_COMMAND)
+    names = {bytes(code): name for name, code in ACTIONS.items()}
+    assignments = {}
+    for button, offset in BUTTON_OFFSETS.items():
+        code = bytes(report[offset:offset + 4])
+        assignments[button] = names.get(code, f"unknown ({code.hex(' ')})")
+    return assignments
 
 
 def set_button(vendor_id: int, product_id: int, button: str, action: str) -> None:
@@ -104,10 +76,18 @@ def set_button(vendor_id: int, product_id: int, button: str, action: str) -> Non
     if action not in ACTIONS:
         raise ValueError(f"Unknown action: {action}. Valid: {list(ACTIONS.keys())}")
 
-    payload = _load_button_state()
     offset = BUTTON_OFFSETS[button]
-    payload[offset:offset + 4] = ACTIONS[action]
-    _save_button_state(payload)
+    mapping = bytes(ACTIONS[action])
+    with initialize(vendor_id, product_id, BUTTON_COMMAND) as device:
+        report = _get_current_state(device, BUTTON_COMMAND)
+        report[offset:offset + 4] = mapping
+        if report[BUTTON_TRAILER_OFFSET] not in (0, BUTTON_TRAILER):
+            raise OSError("Unexpected button report trailer; check the receiver layout")
+        report[3] = BUTTON_WRITE_FLAG
+        report[BUTTON_TRAILER_OFFSET] = BUTTON_TRAILER
+        _write_report(device, report)
 
-    device = _build_device(vendor_id, product_id)
-    fcntl.ioctl(device, HIDIOCSFEATURE_520, payload)
+        _initialize_device(device, BUTTON_COMMAND)
+        actual = _get_current_state(device, BUTTON_COMMAND)
+        if actual[offset:offset + 4] != mapping:
+            raise OSError(f"Receiver did not confirm the new mapping for {button}")

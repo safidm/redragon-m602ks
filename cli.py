@@ -141,6 +141,10 @@ def main() -> int:
         print("✗ Permission denied. Run with sudo or install the udev rule (see README).")
         return 1
 
+    except (OSError, RuntimeError) as e:
+        print(f"✗ {e}")
+        return 1
+
     except ValueError as e:
         print(f"✗ {str(e)}")
         return 2
