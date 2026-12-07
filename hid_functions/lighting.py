@@ -6,16 +6,10 @@ Mode-specific speed, brightness, and multi-colour parameters are stored
 at fixed offsets in the HID lighting report (16-byte hex-dump rows).
 """
 
-import sys
-sys.path.insert(0, '/usr/lib/python3.14/site-packages')
+from .device import _get_current_state, _write_report
 
-import fcntl
-
-from .device import _get_current_state
-from .constants import HIDIOCSFEATURE_154
-from .constants import HIDIOCSFEATURE_520
-
-REPORT_SIZE = 520
+MODE_OFFSET = 69
+STEADY_COLOUR_OFFSET = 73
 WRITE_FLAG_OFFSET = 3
 WRITE_FLAG = 0x92
 
@@ -34,13 +28,36 @@ OFFSET_NEON_SPEED = 0x80 + 8           # 9th byte
 OFFSET_COLOURFUL_STEADY = 0x80 + 10    # 11th byte; 5 RGB slots + copy of 5th
 COLOURFUL_STEADY_COLOUR_COUNT = 5
 
-# Row 00a0
-OFFSET_FLICKER_COLOURS = 133      # 10th–12th bytes, then next 3
+# Original dump notes say row 0xA0, byte 10. The stored offset below disagrees.
+OFFSET_FLICKER_COLOURS = 133
 FLICKER_COLOUR_COUNT = 2
 OFFSET_STAR_TWINKLE_SPEED = 0xA0 + 15  # 16th byte
 
 # Row 00b0
 OFFSET_WAVE_SPEED = 0xB0               # 1st byte
+
+
+# Derive collisions from the layout so correcting an offset enables its controls.
+def _ambiguous_offsets() -> set[int]:
+    fields = (
+        (WRITE_FLAG_OFFSET, 1), (MODE_OFFSET, 1), (STEADY_COLOUR_OFFSET, 3),
+        (OFFSET_STREAMING_SPEED, 1), (OFFSET_STEADY_BRIGHTNESS, 1),
+        (OFFSET_BREATHING_SPEED, 1), (OFFSET_BREATHING_COLOURS, 3 * BREATHING_COLOUR_COUNT),
+        (OFFSET_TRAIL_SPEED, 1), (OFFSET_NEON_SPEED, 1),
+        (OFFSET_COLOURFUL_STEADY, 3 * (COLOURFUL_STEADY_COLOUR_COUNT + 1)),
+        (OFFSET_FLICKER_COLOURS, 3 * FLICKER_COLOUR_COUNT),
+        (OFFSET_STAR_TWINKLE_SPEED, 1), (OFFSET_WAVE_SPEED, 1),
+    )
+    used = set()
+    ambiguous = set()
+    for start, size in fields:
+        offsets = range(start, start + size)
+        ambiguous.update(used.intersection(offsets))
+        used.update(offsets)
+    return ambiguous
+
+
+AMBIGUOUS_OFFSETS = _ambiguous_offsets()
 
 SPEED_SLOW = 65
 SPEED_MEDIUM = 66
@@ -65,23 +82,6 @@ STEADY_BRIGHTNESS_VALUES = (
 )
 
 
-def _load_report(device) -> bytearray:
-    buf = bytearray(_get_current_state(device))
-    if len(buf) < REPORT_SIZE:
-        buf.extend(bytes(REPORT_SIZE - len(buf)))
-    print(len(buf))
-    return buf[:REPORT_SIZE]
-
-
-def _commit_report(device, buf: bytearray) -> None:
-    buf[WRITE_FLAG_OFFSET] = WRITE_FLAG
-    print("|||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||")
-    print(f'buf{buf}')
-    print(f"len: {len(buf)}")
-    print(device)
-    fcntl.ioctl(device, HIDIOCSFEATURE_520, buf)
-
-
 def _validate_rgb(colour: tuple) -> tuple[int, int, int]:
     if colour is None or len(colour) != 3:
         raise ValueError("Colour must be an (R, G, B) tuple")
@@ -93,11 +93,15 @@ def _validate_rgb(colour: tuple) -> tuple[int, int, int]:
 
 
 def _write_bytes(device, updates: dict[int, int]) -> None:
-    buf = _load_report(device)
-    print(buf)
+    for offset in updates:
+        if offset in AMBIGUOUS_OFFSETS:
+            raise ValueError(f"Lighting report byte {offset} is assigned to multiple settings. "
+                             "Its device offset needs verification.")
+    buf = _get_current_state(device)
     for offset, value in updates.items():
         buf[offset] = value
-    _commit_report(device, buf)
+    buf[WRITE_FLAG_OFFSET] = WRITE_FLAG
+    _write_report(device, buf)
 
 
 def _write_rgb(device, start: int, colour: tuple) -> None:
@@ -123,12 +127,7 @@ def set_mode(device, mode: int) -> None:
             8: star twinkle
             9: wave
     """
-    MODE_BYTE_OFFSET = 69
-    buf = _get_current_state(device)
-    buf[MODE_BYTE_OFFSET] = mode
-    buf[3] = 0x92  # write operation flag, required for SET_REPORT
-    write_buf = buf + bytearray(520 - len(buf))
-    fcntl.ioctl(device, HIDIOCSFEATURE_154, write_buf)
+    apply_mode_settings(device, mode, [])
 
 
 def set_colour(device, colour: tuple) -> None:
@@ -139,18 +138,20 @@ def set_colour(device, colour: tuple) -> None:
         device: FileIO object representing the mouse
         colour: RGB tuple (r, g, b) with values 0-255
     """
-    MODE_BYTE_OFFSET = (73, 74, 75)
-    buf = _get_current_state(device)
-    buf[MODE_BYTE_OFFSET[0]] = colour[0]
-    buf[MODE_BYTE_OFFSET[1]] = colour[1]
-    buf[MODE_BYTE_OFFSET[2]] = colour[2]
-    buf[3] = 0x92  # write operation flag, required for SET_REPORT
-    write_buf = buf + bytearray(520 - len(buf))
-    fcntl.ioctl(device, HIDIOCSFEATURE_154, write_buf)
+    _write_rgb(device, STEADY_COLOUR_OFFSET, colour)
 
 
 def apply_mode_settings(device, mode: int, settings: list[tuple]) -> None:
     """Applies a mode and its settings together, preserving all other bytes."""
+    _write_bytes(device, _mode_updates(mode, settings))
+
+
+def setting_available(mode: int, setting: tuple) -> bool:
+    """Check whether a supported setting touches an unresolved report field."""
+    return AMBIGUOUS_OFFSETS.isdisjoint(_mode_updates(mode, [setting]))
+
+
+def _mode_updates(mode: int, settings: list[tuple]) -> dict[int, int]:
     if mode < 0 or mode > 9:
         raise ValueError(f"Invalid lighting mode: {mode}. Valid modes are 0-9.")
 
@@ -159,7 +160,7 @@ def apply_mode_settings(device, mode: int, settings: list[tuple]) -> None:
         4: OFFSET_TRAIL_SPEED, 5: OFFSET_NEON_SPEED,
         8: OFFSET_STAR_TWINKLE_SPEED, 9: OFFSET_WAVE_SPEED,
     }
-    updates = {69: mode}
+    updates = {MODE_OFFSET: mode}
     for setting in settings:
         kind = setting[0]
         if kind == "speed":
@@ -179,7 +180,7 @@ def apply_mode_settings(device, mode: int, settings: list[tuple]) -> None:
             _, index, colour = setting
             r, g, b = _validate_rgb(colour)
             if mode == 2:
-                start = 73
+                start = STEADY_COLOUR_OFFSET
             elif mode == 3:
                 if index < 1 or index > BREATHING_COLOUR_COUNT:
                     raise ValueError(f"Invalid breathing colour index: {index}.")
@@ -200,22 +201,7 @@ def apply_mode_settings(device, mode: int, settings: list[tuple]) -> None:
             updates.update({start: r, start + 1: g, start + 2: b})
         else:
             raise ValueError(f"Unknown lighting setting: {kind}.")
-    '''
-    updates[170] = 255
-    updates[171] = 0
-    updates[172] = 0
-    updates[173] = 0
-    updates[174] = 0
-    updates[175] = 255
-    updates.pop(169)
-    updates.pop(170)
-    updates.pop(171)
-    updates.pop(172)
-    updates.pop(173)
-    updates.pop(174)
-    '''
-    print(updates)
-    _write_bytes(device, updates)
+    return updates
 
 
 def set_streaming_speed(device, speed: int) -> None:

@@ -13,7 +13,7 @@ def handle_sensitivity(args):
         args: Parsed command-line arguments from argparse
 
     Returns:
-        int: Exit code (0 for success)
+        int: Exit code (1 while unavailable)
     """
     print("Sensitivity control not implemented.")
-    return 0
+    return 1

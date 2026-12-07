@@ -1,18 +1,15 @@
 """
 DEPRECATED: This module is kept for backwards compatibility.
-New code should import from the hid package directly.
+New code should import from the hid_functions package directly.
 
 Example:
     # Old way (still works):
     from main import initialize, set_mode, VENDOR_ID
     # New way (preferred):
-    from hid import initialize, set_mode, VENDOR_ID
+    from hid_functions import initialize, set_mode, VENDOR_ID
 """
 
-import sys
-sys.path.insert(0, '/usr/lib/python3.14/site-packages')
-
-# Re-export everything from hid package for backwards compatibility
+# Re-export everything from hid_functions for backwards compatibility
 from hid_functions import VENDOR_ID, PRODUCT_ID
 from hid_functions import initialize
 from hid_functions import get_battery
